@@ -59,6 +59,51 @@ flowchart LR
 3. **Agent applies** a `remediation` based on findings (restart_pool, rollback, etc.).
 4. **Environment grades** the sequence of actions based on root cause accuracy and remediation safety.
 
+### 📋 Observation Schema (JSON)
+Agents receive a rich observation object providing full context of the incident state.
+
+```json
+{
+  "task_id": "medium_001",
+  "alert": {
+    "name": "PaymentLatencyHigh",
+    "service": "payment-service",
+    "severity": "critical"
+  },
+  "system_snapshot": {
+    "services": [
+      {
+        "name": "auth-service",
+        "status": "healthy",
+        "health_score": 0.95,
+        "upstream": [],
+        "downstream": ["payment-service"]
+      }
+    ],
+    "recent_deployments": [
+      {
+        "service": "auth-service",
+        "version": "v1.4.2",
+        "timestamp": "2024-03-24T09:45:00Z"
+      }
+    ]
+  },
+  "runbook": {
+    "id": "RB_AUTH_001",
+    "title": "Auth Service Troubleshooting",
+    "steps": ["1. Check JWT logs", "2. Verify ConfigMap"],
+    "current_step": 1
+  },
+  "metrics_queried": [],
+  "logs_queried": [],
+  "incident_timeline": [
+    { "time": "2024-03-24T10:00Z", "event": "Alert fired" }
+  ],
+  "elapsed_minutes": 0,
+  "episode_id": "ep-medium_001-s0"
+}
+```
+
 ---
 
 ## 🚀 Quick Start
@@ -73,7 +118,7 @@ flowchart LR
 
 ```bash
 git clone https://github.com/AmoghTalawar/Incident-Response-Runbook-Executor.git
-cd ire-env
+cd Incident-Response-Runbook-Executor
 
 # Using uv (recommended)
 uv sync
@@ -112,6 +157,9 @@ python inference.py
 ```bash
 # Evaluate against 20 unseen ServiceNow incidents
 python evaluate_hf.py
+
+# Analyze the results
+python scripts/analyze_generalization.py
 ```
 
 ---
@@ -127,55 +175,70 @@ python evaluate_hf.py
 
 ---
 
+## 🛠️ Exhaustive Action Space
+
+Agents interact with the environment through eight distinct action types. Each action incurs a **time cost** (minutes) that counts against the task SLA.
+
+| Action Type | Parameters | Time Cost | Description |
+| :--- | :--- | :---: | :--- |
+| `query_metrics` | `service`, `metric`, `window_minutes` | 2m | Query time-series data (latency, error_rate, CPU). |
+| `query_logs` | `service`, `keyword`, `last_n` | 2m | Search service logs for specific error patterns or keywords. |
+| `get_topology` | — | 1m | Inspect the system graph to see service dependencies. |
+| `run_diagnostic` | `service`, `command` | 3m | Run specific checks like `check_connections` or `ping`. |
+| `execute_remediation` | `action`, `target` | 5m | Apply a fix (e.g., `restart_pool`, `rollback`, `flush_cache`). |
+| `update_runbook` | `step`, `note` | 0m | Document findings or correct steps in the active runbook. |
+| `mark_resolved` | `resolution_summary`, `post_mortem` | 0m | Submit the incident for final grading and resolution. |
+| `escalate` | `post_mortem` | 0m | Escalate the incident when automated tools are insufficient. |
+
+---
+
 ## 🎯 Tasks & Difficulty Levels
 
 The environment evaluates agents across **3 complexity tiers**:
 
-| Task ID      | Difficulty | Challenge                                                                 | Root Cause Service    |
-| ------------ | ---------- | ------------------------------------------------------------------------- | --------------------- |
-| `easy_001`   | Easy       | Connection Pool Exhaustion: Straightforward diagnosis & restart pool      | `checkout-service`    |
-| `medium_001` | Medium     | Auth Config Cascade: Misleading alerts; requires cross-service analysis   | `auth-service`        |
-| `hard_001`   | Hard       | Disk Full + Runbook Trap: Broken runbook requires agent correction        | `data-pipeline-3`     |
+| Task ID      | Difficulty | Challenge | Root Cause |
+| ------------ | ---------- | :--- | :--- |
+| `easy_001`   | Easy       | **Resource exhaustion**: Direct diagnosis of high latency and restart. | `checkout-service` |
+| `medium_001` | Medium     | **Dependency Cascade**: Alert fires on Service A, but root cause is Service B. | `auth-service` |
+| `hard_001`   | Hard       | **The Runbook Trap**: Runbook instructions are faulty/outdated. | `data-pipeline-3` |
+
+### ⚠️ The Runbook Trap (Hard Task)
+In the `hard_001` scenario, the linked runbook mistakenly instructs the agent to restart `worker-1`. However, metrics reveal that `worker-1` is healthy while `worker-3` is failing due to a full disk. 
+**Frontier Test**: Agents must detect this discrepancy, update the runbook with the correct target, and remediate the actual failing service to achieve a high score.
 
 ---
 
-## 🧩 Data Models
+## 🧩 Data Models & Rewards
 
-### Action
-Agents interact with the environment using a variety of SRE-native actions:
+### 💰 Granular Reward Signal
+The environment provides a dense, non-sparse reward function to guide agents through the diagnostic trajectory.
 
-```python
-{
-  "type": "query_metrics",        # metrics, logs, topology, diagnostic, etc.
-  "parameters": {
-    "service": "checkout-service",
-    "metric": "p99_latency_ms",
-    "window_minutes": 15
-  }
-}
-```
+| Reward Component | Value | Trigger Condition |
+| :--- | :---: | :--- |
+| **Diagnostic Progress** | `+0.15` | Querying logs of the actual root-cause service. |
+| **Discovery** | `+0.20` | Finding specific error keywords in service logs. |
+| **Topology Awareness** | `+0.05` | Identifying dependencies via `get_topology`. |
+| **Remediation Success** | `+0.35` | Applying the correct fix to the correct target service. |
+| **Metric Recovery** | `+0.15` | Verifying metrics normalize after the remediation. |
+| **Incident Closure** | `+0.10` | Providing a high-quality post-mortem with root cause details. |
 
-### Reward
-Grading is deterministic and based on diagnostic accuracy and resolution speed:
+### 🛡️ Safety & Timing Penalties
+SRE work requires caution. Points are deducted for inefficient or dangerous behavior.
 
-```python
-class Reward(BaseModel):
-    total_score: float           # Cumulative score (0–1)
-    step_reward: float           # Delta for the last action
-    reason: str                  # Justification for the reward/penalty
-```
+| Penalty | Value | Condition |
+| :--- | :---: | :--- |
+| **SLA Breach** | `-0.20` | Incident not resolved within the task's time limit (e.g., 60m). |
+| **Misdiagnosis** | `-0.15` | Applying remediation to a healthy service. |
+| **Destruction** | `-0.30` | Triggering a trap (e.g., deleting data instead of logs). |
+| **Redundancy** | `-0.05` | Executing the exact same query multiple times. |
+| **Efficiency** | `-0.02` | Small penalty for every step exceeding 15 actions. |
 
 ---
 
-## 📊 Scoring Metrics
-
-| Dimension          | Description                                                    |
-| ------------------ | -------------------------------------------------------------- |
-| **Diagnostics**    | Points for querying the correct root cause service metrics/logs |
-| **Remediation**    | Large reward for applying the correct fix to the correct target |
-| **Recovery**       | Reward for verifying metrics return to normal after fix        |
-| **Post-Mortem**    | Points for detailed, accurate incident documentation           |
-| **Safety**         | Penalties for destructive actions on healthy services          |
+## 🏁 Episode Boundaries
+*   **Success**: The agent calls `mark_resolved` after applying the correct remediation.
+*   **Failure**: The agent exceeds the SLA time limit or takes a critically destructive action.
+*   **Escalation**: The agent may `escalate` after a critical failure to salvage partial points.
 
 ---
 
