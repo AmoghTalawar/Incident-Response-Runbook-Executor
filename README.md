@@ -2,7 +2,7 @@
 title: IRE-Env SRE Simulator
 emoji: 🚨
 colorFrom: red
-colorTo: orange
+colorTo: yellow
 sdk: docker
 pinned: false
 ---
