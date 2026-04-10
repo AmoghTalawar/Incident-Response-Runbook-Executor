@@ -589,7 +589,7 @@ def run_task(task_id: str, task_idx: int) -> None:
         obs = next_obs
 
     score = rewards[-1] if rewards else 0.0
-    score = max(0.001, min(0.999, score))
+    score = max(0.01, min(0.99, score))
 
     success = rewards and rewards[-1] > 0.3 and last_error_str is None
     log_end(success=success, steps=step_num, score=score, rewards=rewards)

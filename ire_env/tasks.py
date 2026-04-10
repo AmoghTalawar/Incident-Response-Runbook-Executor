@@ -540,13 +540,14 @@ def _safe_float(value, default=0.0) -> float:
 
 
 def _clamp_grade(value: float) -> float:
-    """Clamp grade to (0.001, 0.999) — strict open interval."""
-    value = max(0.0, min(1.0, value))
-    if value <= 0.0:
-        value = 0.001
-    if value >= 1.0:
-        value = 0.999
-    return float(value)
+    """Clamp grade to (0.01, 0.99) — strict open interval for Phase 2 validation."""
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        val = 0.5
+    
+    val = max(0.01, min(0.99, val))
+    return float(val)
 
 
 def grade_post_mortem(pm) -> float:
@@ -604,16 +605,16 @@ def _grade_from_trajectory(task_id: str, trajectory: dict) -> float:
         return 0.001
 
 
-def grade_easy_001(trajectory: dict = None, **kwargs) -> float:
-    """Grader for easy_001 task. Returns score strictly in (0.001, 0.999)."""
+def grade_easy_001(trajectory: Any = None, **kwargs) -> float:
+    """Grader for easy_001 task. Returns score strictly in (0.01, 0.99)."""
     return _grade_from_trajectory("easy_001", trajectory)
 
 
-def grade_medium_001(trajectory: dict = None, **kwargs) -> float:
-    """Grader for medium_001 task. Returns score strictly in (0.001, 0.999)."""
+def grade_medium_001(trajectory: Any = None, **kwargs) -> float:
+    """Grader for medium_001 task. Returns score strictly in (0.01, 0.99)."""
     return _grade_from_trajectory("medium_001", trajectory)
 
 
-def grade_hard_001(trajectory: dict = None, **kwargs) -> float:
-    """Grader for hard_001 task. Returns score strictly in (0.001, 0.999)."""
+def grade_hard_001(trajectory: Any = None, **kwargs) -> float:
+    """Grader for hard_001 task. Returns score strictly in (0.01, 0.99)."""
     return _grade_from_trajectory("hard_001", trajectory)

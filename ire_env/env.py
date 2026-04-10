@@ -533,7 +533,7 @@ class IREEnv:
         feedback = self._build_feedback(task_id)
 
         return Reward(
-            total_score=max(0.001, min(0.999, total)),
+            total_score=max(0.01, min(0.99, total)),
             step_reward=round(step_reward, 4),
             cumulative=round(self._reward_accumulated, 4),
             reason=reason,
