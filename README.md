@@ -72,7 +72,7 @@ flowchart LR
 ### 1. Clone & Install
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/AmoghTalawar/Incident-Response-Runbook-Executor.git
 cd ire-env
 
 # Using uv (recommended)
@@ -212,3 +212,20 @@ Structured logs for automated competition evaluation:
 - **OpenAI SDK** — LLM connectivity
 - **uv** — High-performance package management
 - **Docker** — Containerization
+
+---
+
+## 📜 Citation
+```bibtex
+@software{ire_env2026,
+  title = {IRE-Env: Incident Response Runbook Executor Benchmark},
+  author = {Amogh Talawar},
+  year = {2026},
+  url = {https://huggingface.co/spaces/Amogh707/ire-env},
+  note = {OpenEnv-compliant SRE agent benchmark}
+}
+```
+
+## 📄 License
+This project was built for the Scaler Hackathon.
+
