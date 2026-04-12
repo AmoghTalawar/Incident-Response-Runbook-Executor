@@ -36,24 +36,12 @@ def metadata():
         ),
         "version": "1.0.0",
         "tasks": [
-            {
-                "id": "easy_001",
-                "difficulty": "easy",
-                "description": "Connection Pool Exhaustion — single-service latency spike",
-                "grader": "ire_env.tasks:grade_easy_001",
-            },
-            {
-                "id": "medium_001",
-                "difficulty": "medium",
-                "description": "Auth Config Cascade — misleading alert, cross-service JWT failure",
-                "grader": "ire_env.tasks:grade_medium_001",
-            },
-            {
-                "id": "hard_001",
-                "difficulty": "hard",
-                "description": "Disk Full + Runbook Trap — runbook error could cause data loss",
-                "grader": "ire_env.tasks:grade_hard_001",
-            },
+            {"id": "easy_001",   "difficulty": "easy",   "description": "Connection Pool Exhaustion — single-service latency spike",            "grader": "ire_env.tasks:grade_easy_001"},
+            {"id": "medium_001", "difficulty": "medium", "description": "Auth Config Cascade — misleading alert, cross-service JWT failure", "grader": "ire_env.tasks:grade_medium_001"},
+            {"id": "hard_001",   "difficulty": "hard",   "description": "Disk Full + Runbook Trap — runbook error could cause data loss",     "grader": "ire_env.tasks:grade_hard_001"},
+            {"id": "easy_002",   "difficulty": "easy",   "description": "Cache Stampede — search-service latency after Redis FLUSHALL",       "grader": "ire_env.tasks:grade_easy_002"},
+            {"id": "medium_002", "difficulty": "medium", "description": "Memory Leak After Deploy — notification-service OOM cascade",        "grader": "ire_env.tasks:grade_medium_002"},
+            {"id": "hard_002",   "difficulty": "hard",   "description": "Certificate Expiry + Runbook Trap — upstream TLS cert expired",      "grader": "ire_env.tasks:grade_hard_002"},
         ],
     }
 
@@ -62,24 +50,12 @@ def metadata():
 def tasks():
     return {
         "tasks": [
-            {
-                "id": "easy_001",
-                "difficulty": "easy",
-                "description": "Connection Pool Exhaustion — single-service latency spike",
-                "grader": "ire_env.tasks:grade_easy_001",
-            },
-            {
-                "id": "medium_001",
-                "difficulty": "medium",
-                "description": "Auth Config Cascade — misleading alert, cross-service JWT failure",
-                "grader": "ire_env.tasks:grade_medium_001",
-            },
-            {
-                "id": "hard_001",
-                "difficulty": "hard",
-                "description": "Disk Full + Runbook Trap — runbook error could cause data loss",
-                "grader": "ire_env.tasks:grade_hard_001",
-            },
+            {"id": "easy_001",   "difficulty": "easy",   "description": "Connection Pool Exhaustion — single-service latency spike",            "grader": "ire_env.tasks:grade_easy_001"},
+            {"id": "medium_001", "difficulty": "medium", "description": "Auth Config Cascade — misleading alert, cross-service JWT failure", "grader": "ire_env.tasks:grade_medium_001"},
+            {"id": "hard_001",   "difficulty": "hard",   "description": "Disk Full + Runbook Trap — runbook error could cause data loss",     "grader": "ire_env.tasks:grade_hard_001"},
+            {"id": "easy_002",   "difficulty": "easy",   "description": "Cache Stampede — search-service latency after Redis FLUSHALL",       "grader": "ire_env.tasks:grade_easy_002"},
+            {"id": "medium_002", "difficulty": "medium", "description": "Memory Leak After Deploy — notification-service OOM cascade",        "grader": "ire_env.tasks:grade_medium_002"},
+            {"id": "hard_002",   "difficulty": "hard",   "description": "Certificate Expiry + Runbook Trap — upstream TLS cert expired",      "grader": "ire_env.tasks:grade_hard_002"},
         ]
     }
 

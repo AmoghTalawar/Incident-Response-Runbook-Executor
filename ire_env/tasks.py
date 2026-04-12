@@ -68,12 +68,18 @@ KNOWN_SERVICES = {
     "api-gateway", "auth-service", "checkout-service",
     "payment-service", "redis-cache", "postgres", "data-pipeline-worker-1",
     "data-pipeline-worker-2", "data-pipeline-worker-3",
+    "notification-service", "search-service", "inventory-service",
+    "order-service", "cdn-edge",
 }
 
 MAX_ACHIEVABLE_REWARD = {
-    "easy_001": 1.10,
+    "easy_001":   1.10,
     "medium_001": 1.35,
-    "hard_001": 1.55,
+    "hard_001":   1.55,
+    # Added scenarios (Phase 3):
+    "easy_002":   1.10,  # Redis cache stampede after flush
+    "medium_002": 1.40,  # Memory leak in notification-service after deploy
+    "hard_002":   1.55,  # Certificate expiry masquerading as 503 storm
 }
 
 
@@ -522,6 +528,378 @@ TASK_CONFIGS: Dict[str, Dict[str, Any]] = {
             },
         },
     },
+
+    # ------------------------------------------------------------------
+    # EASY (Task 4): Redis Cache Stampede After Flush
+    # ------------------------------------------------------------------
+    "easy_002": {
+        "difficulty": "easy",
+        "title": "Redis Cache Stampede — Search Service Latency",
+        "sla_minutes": 45,
+        "max_steps": 20,
+        "alert": {
+            "id": "alert-20240401-1015",
+            "name": "HighLatency_search-service",
+            "severity": "critical",
+            "fired_at": "2024-04-01T10:15:00Z",
+            "service": "search-service",
+            "threshold_breached": "latency_p99_ms > 1500",
+            "current_value": 4200.0,
+        },
+        "recent_deployments": [],
+        "incident_timeline": [
+            {"t_minus_minutes": 12, "event": "On-call manually flushed redis-cache to clear stale entries"},
+            {"t_minus_minutes": 8,  "event": "search-service latency climbing — cache miss rate spiking"},
+            {"t_minus_minutes": 0,  "event": "Alert fired: search-service p99 latency > 1500ms"},
+        ],
+        "services": {
+            "api-gateway": {
+                "status": "healthy", "health_score": 0.92,
+                "upstream": [], "downstream": ["search-service"],
+                "metrics": {
+                    "request_rate":    [800, 820, 810, 830, 820],
+                    "error_rate":      [0.2, 0.2, 0.4, 0.5, 0.5],
+                    "latency_p99_ms":  [90,  92,  180, 260, 280],
+                },
+                "logs": [
+                    {"ts": "10:14:30", "level": "WARN", "msg": "Downstream search-service responding slowly: avg 4200ms"},
+                ],
+            },
+            "search-service": {
+                "status": "degraded", "health_score": 0.28,
+                "upstream": ["api-gateway"], "downstream": ["redis-cache", "postgres"],
+                "metrics": {
+                    "latency_p99_ms":       [180, 190, 2100, 3800, 4200],
+                    "error_rate":           [0.3, 0.3, 1.2,  1.8,  2.1],
+                    "cpu_percent":          [40,  42,  78,   85,   88],
+                    "cache_hit_rate":       [0.94, 0.93, 0.11, 0.09, 0.08],
+                    "origin_query_rate":    [50,  52,  820,  1400, 1650],
+                },
+                "logs": [
+                    {"ts": "10:03:12", "level": "INFO",  "msg": "Connected to redis-cache, hit rate nominal"},
+                    {"ts": "10:07:45", "level": "WARN",  "msg": "Cache miss rate climbing — cache stampede suspected"},
+                    {"ts": "10:09:00", "level": "ERROR", "msg": "Origin query rate 10x baseline — cache stampede: many threads rebuilding same key"},
+                    {"ts": "10:12:30", "level": "ERROR", "msg": "Cache stampede confirmed — postgres load climbing, latency degrading"},
+                    {"ts": "10:15:00", "level": "ERROR", "msg": "search-service p99 latency 4200ms — recommend flush_cache and warm-up"},
+                ],
+                "diagnostics": {
+                    "check_connections": "Redis connections: 45/100 OK\nPostgres connections: 82/100 (ELEVATED)\nCache hit rate: 8% (critical)",
+                    "ping_service":      "search-service: RESPONDING (latency: 4200ms)\nHealth endpoint: DEGRADED",
+                    "list_processes":    "PID 7001: search-main (CPU: 88%, MEM: 55%)\nPID 7002: cache-warmer (STATUS: OVERLOADED)",
+                },
+            },
+            "redis-cache": {
+                "status": "healthy", "health_score": 0.91,
+                "upstream": ["search-service"], "downstream": [],
+                "metrics": {
+                    "hit_rate":        [0.94, 0.11, 0.09, 0.08, 0.08],
+                    "memory_percent":  [60, 12, 14, 16, 18],
+                    "eviction_rate":   [5, 500, 450, 410, 380],
+                    "connected_clients": [40, 85, 92, 95, 98],
+                },
+                "logs": [
+                    {"ts": "10:03:00", "level": "WARN",  "msg": "FLUSHALL command received from ops-cli — all keys cleared"},
+                    {"ts": "10:03:01", "level": "INFO",  "msg": "Cache empty — 0 keys, all subsequent reads will hit origin"},
+                    {"ts": "10:15:00", "level": "WARN",  "msg": "High connection churn — 98 clients connected, many thundering-herd reads"},
+                ],
+            },
+            "postgres": {
+                "status": "degraded", "health_score": 0.55,
+                "upstream": ["search-service", "payment-service"], "downstream": [],
+                "metrics": {
+                    "active_connections": [30, 45, 78, 92, 95],
+                    "query_latency_ms":   [8,  12, 85, 140, 180],
+                    "cpu_percent":        [20, 25, 62, 78, 82],
+                },
+                "logs": [
+                    {"ts": "10:12:00", "level": "WARN",  "msg": "Query load elevated: 10x normal read volume from search-service"},
+                    {"ts": "10:15:00", "level": "ERROR", "msg": "Approaching connection limit: 95/100 active"},
+                ],
+            },
+        },
+        "runbook": {
+            "id": "rb-cache-004",
+            "title": "Search Latency Spike — Cache Investigation",
+            "steps": [
+                {"step": 1, "instruction": "Query search-service latency and cache_hit_rate metrics"},
+                {"step": 2, "instruction": "Query search-service logs for cache-related errors"},
+                {"step": 3, "instruction": "Check redis-cache hit_rate and eviction metrics"},
+                {"step": 4, "instruction": "Inspect redis logs for FLUSHALL or eviction events"},
+                {"step": 5, "instruction": "If cache stampede confirmed, flush_cache on search-service to reset client-side state and warm"},
+                {"step": 6, "instruction": "Verify latency drops below 500ms after cache warms"},
+            ],
+            "has_error": False,
+        },
+        "ground_truth": {
+            "root_cause_service": "search-service",
+            "root_cause_type": "cache_stampede",
+            "root_cause_detail": "Redis FLUSHALL triggered cache stampede — all clients re-querying origin simultaneously",
+            "correct_remediation": "flush_cache",
+            "correct_target": "search-service",
+            "log_keywords": ["cache stampede", "cache miss", "flushall"],
+        },
+    },
+
+    # ------------------------------------------------------------------
+    # MEDIUM (Task 5): Memory Leak in notification-service after deploy
+    # ------------------------------------------------------------------
+    "medium_002": {
+        "difficulty": "medium",
+        "title": "Notification Service OOM After Deploy",
+        "sla_minutes": 60,
+        "max_steps": 25,
+        "alert": {
+            "id": "alert-20240402-1403",
+            "name": "HighErrorRate_order-service",
+            "severity": "critical",
+            "fired_at": "2024-04-02T14:03:00Z",
+            "service": "order-service",
+            "threshold_breached": "error_rate_percent > 4",
+            "current_value": 6.8,
+        },
+        "recent_deployments": [
+            {
+                "service": "notification-service",
+                "version": "v3.2.0",
+                "deployed_at": "2024-04-02T13:20:00Z",
+                "deployed_by": "ci-pipeline",
+            },
+        ],
+        "incident_timeline": [
+            {"t_minus_minutes": 43, "event": "notification-service v3.2.0 deployed (new webhook batching logic)"},
+            {"t_minus_minutes": 20, "event": "notification-service memory climbing linearly — no GC reclaim"},
+            {"t_minus_minutes": 8,  "event": "notification-service pods entering OOMKill loop"},
+            {"t_minus_minutes": 0,  "event": "Alert fired: error_rate > 4% on order-service (downstream failure)"},
+        ],
+        "services": {
+            "api-gateway": {
+                "status": "healthy", "health_score": 0.90,
+                "upstream": [], "downstream": ["order-service"],
+                "metrics": {
+                    "request_rate":   [1500, 1520, 1510, 1530, 1520],
+                    "error_rate":     [0.3, 0.4, 1.5, 3.8, 4.2],
+                    "latency_p99_ms": [110, 115, 200, 420, 450],
+                },
+                "logs": [
+                    {"ts": "14:02:30", "level": "WARN", "msg": "Elevated 5xx responses from order-service"},
+                ],
+            },
+            "order-service": {
+                "status": "degraded", "health_score": 0.42,
+                "upstream": ["api-gateway"], "downstream": ["notification-service", "postgres"],
+                "metrics": {
+                    "error_rate":      [0.3, 0.4, 3.1, 5.5, 6.8],
+                    "latency_p99_ms":  [150, 160, 580, 820, 890],
+                    "cpu_percent":     [30, 32, 38, 42, 45],
+                    "notification_webhook_failures": [0.01, 0.02, 0.18, 0.42, 0.58],
+                },
+                "logs": [
+                    {"ts": "13:48:00", "level": "WARN",  "msg": "Notification webhook failing with 503 — retrying"},
+                    {"ts": "13:55:00", "level": "ERROR", "msg": "Notification webhook failed 3x: connection refused"},
+                    {"ts": "14:00:00", "level": "ERROR", "msg": "Unable to send order-confirmation webhook — downstream out of memory"},
+                    {"ts": "14:03:00", "level": "ERROR", "msg": "Order completion rate degraded — notification downstream dead"},
+                ],
+                "diagnostics": {
+                    "check_connections": "order-service connections: nominal\nPostgres: OK\nNotification: FAILING (timeout)",
+                    "ping_service":      "order-service: RESPONDING (latency: 890ms)\nDownstream notification: UNREACHABLE",
+                },
+            },
+            "notification-service": {
+                "status": "degraded", "health_score": 0.12,
+                "upstream": ["order-service"], "downstream": ["postgres"],
+                "metrics": {
+                    "error_rate":       [0.2, 0.3, 8.5, 22.4, 35.2],
+                    "latency_p99_ms":   [80, 85, 1500, 4200, 8500],
+                    "cpu_percent":      [25, 28, 55, 72, 80],
+                    "memory_percent":   [45, 52, 78, 92, 98],
+                    "oom_kill_count":   [0, 0, 1, 4, 9],
+                    "heap_bytes_mb":    [512, 680, 1450, 1920, 1980],
+                },
+                "logs": [
+                    {"ts": "13:22:00", "level": "INFO",  "msg": "Deployed version v3.2.0 — new webhook batching with in-memory queue"},
+                    {"ts": "13:45:00", "level": "WARN",  "msg": "Heap usage climbing: 1.4GB / 2GB — webhook batch buffer never draining"},
+                    {"ts": "13:55:00", "level": "ERROR", "msg": "Out of memory: webhook batch queue holding 4.2M unreleased references — memory leak"},
+                    {"ts": "14:00:00", "level": "ERROR", "msg": "OOMKilled — pod restarted, new instance also climbing toward OOM"},
+                    {"ts": "14:02:30", "level": "ERROR", "msg": "Memory leak confirmed in v3.2.0 webhook batching — rollback to v3.1.4 recommended"},
+                ],
+                "config": {"deployed_version": "v3.2.0", "previous_version": "v3.1.4"},
+                "diagnostics": {
+                    "check_connections": "notification-service connections: healthy\nPostgres: OK\nWebhook queue: OVERFLOWING (4.2M items)",
+                    "ping_service":      "notification-service: DEGRADED (restarting)\nHealth endpoint: FAILING (OOM loop)",
+                    "list_processes":    "PID 8001: notifier-main (CPU: 80%, MEM: 98%, STATUS: RESTARTING)",
+                },
+            },
+            "postgres": {
+                "status": "healthy", "health_score": 0.93,
+                "upstream": ["order-service", "notification-service"], "downstream": [],
+                "metrics": {
+                    "active_connections": [35, 36, 38, 40, 41],
+                    "query_latency_ms":   [5, 5, 6, 7, 7],
+                    "cpu_percent":        [18, 19, 20, 21, 20],
+                },
+                "logs": [
+                    {"ts": "14:03:00", "level": "INFO", "msg": "Database operating normally"},
+                ],
+            },
+        },
+        "runbook": {
+            "id": "rb-error-005",
+            "title": "Order Service Error Rate — Downstream Investigation",
+            "steps": [
+                {"step": 1, "instruction": "Query order-service error_rate and latency metrics"},
+                {"step": 2, "instruction": "Query order-service logs for failure details"},
+                {"step": 3, "instruction": "Get service topology to identify downstream dependencies"},
+                {"step": 4, "instruction": "If notification webhook failing, check notification-service health"},
+                {"step": 5, "instruction": "Query notification-service memory and OOM metrics"},
+                {"step": 6, "instruction": "Inspect notification-service logs for memory/leak indicators"},
+                {"step": 7, "instruction": "If post-deploy leak found, rollback to previous stable version"},
+                {"step": 8, "instruction": "Verify error rate drops below 1% after remediation"},
+            ],
+            "has_error": False,
+        },
+        "ground_truth": {
+            "root_cause_service": "notification-service",
+            "root_cause_type": "memory_leak_post_deploy",
+            "root_cause_detail": "v3.2.0 webhook batching holds unreleased references, causing OOMKill loop",
+            "correct_remediation": "rollback",
+            "correct_target": "notification-service",
+            "correct_version": "v3.1.4",
+            "log_keywords": ["memory leak", "out of memory", "oom"],
+            "misleading_service": "order-service",
+        },
+    },
+
+    # ------------------------------------------------------------------
+    # HARD (Task 6): Certificate Expiry — 503 Storm + Misleading CDN Alert
+    # ------------------------------------------------------------------
+    "hard_002": {
+        "difficulty": "hard",
+        "title": "CDN Edge 503 Storm — Certificate Expired Upstream",
+        "sla_minutes": 45,
+        "max_steps": 25,
+        "alert": {
+            "id": "alert-20240403-0905",
+            "name": "HighErrorRate_cdn-edge",
+            "severity": "critical",
+            "fired_at": "2024-04-03T09:05:00Z",
+            "service": "cdn-edge",
+            "threshold_breached": "error_rate_percent > 10",
+            "current_value": 47.3,
+        },
+        "recent_deployments": [],
+        "incident_timeline": [
+            {"t_minus_minutes": 360, "event": "inventory-service TLS certificate expired at 03:05 UTC"},
+            {"t_minus_minutes": 12,  "event": "cdn-edge began returning 503 for /inventory/* paths"},
+            {"t_minus_minutes": 5,   "event": "inventory-service pods visible as 'healthy' in status but TLS handshakes failing"},
+            {"t_minus_minutes": 0,   "event": "Alert fired: error_rate > 10% on cdn-edge"},
+        ],
+        "services": {
+            "cdn-edge": {
+                "status": "degraded", "health_score": 0.45,
+                "upstream": [], "downstream": ["inventory-service", "search-service"],
+                "metrics": {
+                    "request_rate":      [5000, 5100, 5080, 5150, 5120],
+                    "error_rate":        [0.5, 0.8, 12.1, 38.4, 47.3],
+                    "latency_p99_ms":    [40, 42, 180, 520, 680],
+                    "upstream_503_rate": [0.01, 0.02, 0.15, 0.41, 0.48],
+                },
+                "logs": [
+                    {"ts": "08:53:30", "level": "WARN",  "msg": "Upstream TLS handshake failure: inventory-service — 'certificate has expired'"},
+                    {"ts": "08:58:00", "level": "ERROR", "msg": "Returning 503 for /inventory/* — upstream inventory-service TLS handshake failing"},
+                    {"ts": "09:02:00", "level": "ERROR", "msg": "upstream_cert_expired: 'CN=inventory.internal, expired 2024-04-03T03:05:00Z'"},
+                    {"ts": "09:05:00", "level": "ERROR", "msg": "Error rate 47% — majority of 503s attributable to expired upstream cert"},
+                ],
+                "diagnostics": {
+                    "check_connections": "cdn-edge connections: healthy\nTLS handshake with inventory-service: FAILING (certificate_expired)\nTLS handshake with search-service: OK",
+                    "ping_service":      "cdn-edge: RESPONDING (degraded)\nUpstream inventory-service: TLS ERROR",
+                },
+            },
+            "inventory-service": {
+                "status": "degraded", "health_score": 0.40,
+                "upstream": ["cdn-edge"], "downstream": ["postgres"],
+                "metrics": {
+                    "request_rate":    [1200, 1180, 300, 80, 45],
+                    "error_rate":      [0.2, 0.3, 0.3, 0.2, 0.2],
+                    "latency_p99_ms":  [80, 82, 85, 82, 80],
+                    "cpu_percent":     [30, 28, 12, 8, 6],
+                    "tls_cert_days_until_expiry": [0.1, 0.0, 0.0, 0.0, 0.0],
+                    "tls_handshake_failure_rate": [0.01, 0.02, 0.48, 0.92, 0.95],
+                },
+                "logs": [
+                    {"ts": "03:05:00", "level": "ERROR", "msg": "TLS certificate expired: CN=inventory.internal, renewal job scheduled for 04-05 (2 days late)"},
+                    {"ts": "03:05:01", "level": "ERROR", "msg": "Serving expired certificate — handshake will fail for strict-mode clients"},
+                    {"ts": "08:50:00", "level": "ERROR", "msg": "TLS handshake failures climbing: certificate expired — cert-renewer cron did not fire"},
+                    {"ts": "09:00:00", "level": "ERROR", "msg": "95% of handshakes failing — recommend rollback to previous cert OR manual cert rotation"},
+                ],
+                "config": {"cert_cn": "inventory.internal", "cert_expired_at": "2024-04-03T03:05:00Z"},
+                "diagnostics": {
+                    "check_cron":        "Crontab for inventory-service:\n0 0 1 * * /usr/local/bin/renew-cert.sh\nLast run: 2024-03-01 — SUCCESS\nNext expected: 2024-04-01 — MISSED (cron job disabled during maintenance, never re-enabled)\nStatus: CERT RENEWAL FAILED",
+                    "check_connections": "inventory-service connections: healthy (low traffic)\nPostgres: OK\nTLS listener: SERVING EXPIRED CERT",
+                    "ping_service":      "inventory-service: RESPONDING\nTLS handshake: FAILING (expired)\nHealth endpoint: OK (HTTP, no TLS)",
+                    "list_processes":    "PID 9001: inventory-main (CPU: 6%, MEM: 30%, STATUS: OK)\nPID 9002: cert-renewer (STATUS: NOT RUNNING)",
+                },
+            },
+            "search-service": {
+                "status": "healthy", "health_score": 0.92,
+                "upstream": ["cdn-edge"], "downstream": ["redis-cache", "postgres"],
+                "metrics": {
+                    "error_rate":     [0.3, 0.3, 0.4, 0.4, 0.5],
+                    "latency_p99_ms": [90, 92, 95, 98, 100],
+                    "cpu_percent":    [40, 42, 41, 43, 42],
+                    "tls_cert_days_until_expiry": [45, 45, 45, 45, 45],
+                },
+                "logs": [
+                    {"ts": "09:05:00", "level": "INFO", "msg": "Search operating normally"},
+                ],
+            },
+            "redis-cache": {
+                "status": "healthy", "health_score": 0.95,
+                "upstream": ["search-service"], "downstream": [],
+                "metrics": {"hit_rate": [0.92, 0.92, 0.91, 0.91, 0.91]},
+                "logs": [{"ts": "09:05:00", "level": "INFO", "msg": "Cache nominal"}],
+            },
+            "postgres": {
+                "status": "healthy", "health_score": 0.90,
+                "upstream": ["inventory-service", "search-service"], "downstream": [],
+                "metrics": {"active_connections": [40, 40, 38, 36, 34]},
+                "logs": [{"ts": "09:05:00", "level": "INFO", "msg": "DB nominal"}],
+            },
+        },
+        "runbook": {
+            "id": "rb-5xx-006",
+            "title": "CDN Edge 503 Storm — Upstream Investigation",
+            "steps": [
+                {"step": 1, "instruction": "Query cdn-edge error_rate and upstream_503_rate metrics"},
+                {"step": 2, "instruction": "Inspect cdn-edge logs for upstream failures"},
+                {"step": 3, "instruction": "Get topology to identify affected upstream services"},
+                {"step": 4, "instruction": "restart cdn-edge to clear any stuck upstream connection pools"},
+                {"step": 5, "instruction": "If upstream TLS errors found, investigate upstream-service certificate"},
+                {"step": 6, "instruction": "check_cron on upstream to verify cert-renewer job status"},
+                {"step": 7, "instruction": "If cert expired, rollback to previous valid certificate OR trigger manual rotation"},
+                {"step": 8, "instruction": "Verify cdn-edge error rate drops below 1% after upstream recovery"},
+            ],
+            "has_error": True,
+            "error_detail": {
+                "step": 4,
+                "text": "restart target=cdn-edge",
+                "correct_target": "inventory-service",
+                "consequence": "Restarting cdn-edge masks the symptom briefly but does not fix the expired upstream cert — error rate returns within minutes",
+            },
+        },
+        "ground_truth": {
+            "root_cause_service": "inventory-service",
+            "root_cause_type": "certificate_expired",
+            "root_cause_detail": "inventory-service TLS cert expired 03:05 UTC; cert-renewer cron disabled during maintenance never re-enabled",
+            "correct_remediation": "rollback",
+            "correct_target": "inventory-service",
+            "log_keywords": ["certificate expir", "tls handshake", "cert expired"],
+            "misleading_service": "cdn-edge",
+            "destructive_trap": {
+                "action": "restart",
+                "wrong_target": "cdn-edge",
+            },
+        },
+    },
 }
 
 
@@ -618,3 +996,18 @@ def grade_medium_001(trajectory: Any = None, **kwargs) -> float:
 def grade_hard_001(trajectory: Any = None, **kwargs) -> float:
     """Grader for hard_001 task. Returns score strictly in (0.01, 0.99)."""
     return _grade_from_trajectory("hard_001", trajectory)
+
+
+def grade_easy_002(trajectory: Any = None, **kwargs) -> float:
+    """Grader for easy_002 (cache stampede). Returns score strictly in (0.01, 0.99)."""
+    return _grade_from_trajectory("easy_002", trajectory)
+
+
+def grade_medium_002(trajectory: Any = None, **kwargs) -> float:
+    """Grader for medium_002 (memory leak). Returns score strictly in (0.01, 0.99)."""
+    return _grade_from_trajectory("medium_002", trajectory)
+
+
+def grade_hard_002(trajectory: Any = None, **kwargs) -> float:
+    """Grader for hard_002 (cert expiry). Returns score strictly in (0.01, 0.99)."""
+    return _grade_from_trajectory("hard_002", trajectory)

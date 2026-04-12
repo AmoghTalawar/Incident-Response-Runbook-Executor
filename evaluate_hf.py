@@ -56,9 +56,15 @@ Given an incident description, classify it into:
 4. assignment_group: One of [IT Support, Network Ops]
 
 ## Urgency Guidelines (CRITICAL — follow these rules exactly)
-- urgency 1 (High): Data displaying incorrectly on merchant device, fee configuration issues affecting billing, connectivity issues completely blocking service setup, equipment selection not saving (data persistence failure), system-wide failures
-- urgency 2 (Medium): Error messages during workflows, configuration errors, PDF loading issues, signature problems ("Invalid Signature"), equipment freeze, hardware malfunction, touchscreen issues
-- urgency 3 (Low): Permission/access restriction issues, access rights issues, e-sign submission failures, equipment selection not saving for NEW merchant locations (new onboarding), intermittent connectivity during equipment selection
+- urgency 1 (High): Data displaying incorrectly on merchant device, fee configuration issues affecting billing, connectivity issues completely blocking service setup, equipment selection not saving for EXISTING merchants (data persistence failure), system-wide failures
+- urgency 2 (Medium): Error messages during workflows, configuration errors, PDF loading issues, signature problems ("Invalid Signature") during normal e-signing, equipment freeze, hardware malfunction affecting equipment selection, touchscreen issues, equipment selection not saving during active onboarding
+- urgency 3 (Low): Permission/access restriction issues, access rights issues, e-sign submission failures for completed workflows, equipment selection not saving for BRAND NEW merchant locations (new onboarding, not yet active), intermittent connectivity during equipment selection for new setups
+
+### Urgency disambiguation rules (read carefully — many errors happen here):
+- If description mentions "new location" AND the merchant is already onboarded/active → urgency 2
+- If description mentions "new merchant location" AND onboarding is still in progress → urgency 3
+- If description mentions "data persistence" or "data not saving" for EXISTING services → urgency 1
+- When in doubt between 2 and 3, READ THE FULL DESCRIPTION — short titles are ambiguous
 
 ## Impact Guidelines (CRITICAL — follow these rules exactly)
 - impact 1 (High): Data integrity issues (data displaying incorrectly), access/permission blocking critical functions, connectivity blocking service setup entirely
